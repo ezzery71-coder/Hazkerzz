@@ -1,0 +1,784 @@
+local Players = game:GetService("Players")
+local Workspace = game:GetService("Workspace")
+local LocalPlayer = Players.LocalPlayer
+
+-- Переменная для направления Bring
+local bringDirection = LocalPlayer:GetAttribute("BringDirection") or "Right" -- По умолчанию
+
+-- Переменная для режима Anchored
+local anchorMode = "Default" -- "AllAnchored", "AllUnanchored", "Default"
+
+-- Переменная для режима CanCollide
+local canCollideMode = "Default" -- "AllCanCollide", "AllNoCollide", "Default"
+
+-- Сохраняем изначальное состояние Anchored и CanCollide для всех Part/MeshPart
+local initialAnchoredStates = {}
+local initialCanCollideStates = {}
+
+-- Список последних телепортированных объектов
+local lastBroughtObjects = {}
+
+local function saveInitialStates()
+    initialAnchoredStates = {}
+    initialCanCollideStates = {}
+    local function collect(obj)
+        if obj:IsA("Part") or obj:IsA("MeshPart") then
+            initialAnchoredStates[obj] = obj.Anchored
+            initialCanCollideStates[obj] = obj.CanCollide
+        end
+        for _, child in obj:GetChildren() do
+            collect(child)
+        end
+    end
+    collect(Workspace)
+end
+
+saveInitialStates()
+
+-- Получить минимальную высоту Baseplate или Terrain
+local function getSafeY()
+    local safeY = 3
+    local baseplate = Workspace:FindFirstChild("Baseplate")
+    if baseplate and baseplate:IsA("Part") then
+        local bpCFrame = baseplate:GetPivot()
+        safeY = bpCFrame.Position.Y + baseplate.Size.Y/2 + 2
+    else
+        local terrain = Workspace:FindFirstChild("Terrain")
+        if terrain and terrain:IsA("Terrain") then
+            safeY = 3 -- Terrain обычно на Y=0, поднимаем чуть выше
+        end
+    end
+    return safeY
+end
+
+-- Функция применения режима Anchored только к последним телепортированным объектам
+local function applyAnchorMode(mode)
+    anchorMode = mode
+    if #lastBroughtObjects == 0 then return end
+    for i, obj in lastBroughtObjects do
+        -- Собираем все части объекта
+        local parts = {}
+        if obj:IsA("Model") then
+            local function collectPartsRecursive(o, arr)
+                if o:IsA("Part") or o:IsA("MeshPart") then
+                    table.insert(arr, o)
+                end
+                for _, child in o:GetChildren() do
+                    collectPartsRecursive(child, arr)
+                end
+            end
+            collectPartsRecursive(obj, parts)
+        elseif obj:IsA("Part") or obj:IsA("MeshPart") then
+            table.insert(parts, obj)
+        end
+
+        if mode == "AllAnchored" then
+            for _, part in parts do
+                if part and part.Parent then
+                    part.Anchored = true
+                end
+            end
+        elseif mode == "AllUnanchored" then
+            local safeY = getSafeY()
+            for _, part in parts do
+                if part and part.Parent then
+                    part.Anchored = false
+                    local cframe = part:GetPivot()
+                    if cframe.Position.Y < safeY then
+                        local newCFrame = CFrame.new(cframe.Position.X, safeY, cframe.Position.Z)
+                        part:PivotTo(newCFrame)
+                    end
+                end
+            end
+        elseif mode == "Default" then
+            for _, part in parts do
+                if part and part.Parent then
+                    if initialAnchoredStates[part] ~= nil then
+                        part.Anchored = initialAnchoredStates[part]
+                    end
+                end
+            end
+        end
+    end
+end
+
+-- Функция применения режима CanCollide только к последним телепортированным объектам
+local function applyCanCollideMode(mode)
+    canCollideMode = mode
+    if #lastBroughtObjects == 0 then return end
+    for i, obj in lastBroughtObjects do
+        -- Собираем все части объекта
+        local parts = {}
+        if obj:IsA("Model") then
+            local function collectPartsRecursive(o, arr)
+                if o:IsA("Part") or o:IsA("MeshPart") then
+                    table.insert(arr, o)
+                end
+                for _, child in o:GetChildren() do
+                    collectPartsRecursive(child, arr)
+                end
+            end
+            collectPartsRecursive(obj, parts)
+        elseif obj:IsA("Part") or obj:IsA("MeshPart") then
+            table.insert(parts, obj)
+        end
+
+        if mode == "AllCanCollide" then
+            for _, part in parts do
+                if part and part.Parent then
+                    part.CanCollide = true
+                end
+            end
+        elseif mode == "AllNoCollide" then
+            for _, part in parts do
+                if part and part.Parent then
+                    part.CanCollide = false
+                end
+            end
+        elseif mode == "Default" then
+            for _, part in parts do
+                if part and part.Parent then
+                    if initialCanCollideStates[part] ~= nil then
+                        part.CanCollide = initialCanCollideStates[part]
+                    end
+                end
+            end
+        end
+    end
+end
+
+-- Создаем ScreenGui
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "CustomUI"
+screenGui.Parent = LocalPlayer:WaitForChild("PlayerGui")
+
+-- Основной контейнер
+local mainFrame = Instance.new("Frame")
+mainFrame.Name = "MainFrame"
+mainFrame.Parent = screenGui
+mainFrame.Size = UDim2.new(0, 260, 0, 100)
+mainFrame.Position = UDim2.new(0.5, -130, 0.18, 0)
+mainFrame.BackgroundTransparency = 0.08
+mainFrame.BackgroundColor3 = Color3.fromRGB(44, 49, 60)
+mainFrame.BorderSizePixel = 0
+
+local corner = Instance.new("UICorner")
+corner.CornerRadius = UDim.new(0, 10)
+corner.Parent = mainFrame
+
+-- Кнопка закрытия "X" для mainFrame
+local closeButton = Instance.new("TextButton")
+closeButton.Name = "CloseButton"
+closeButton.Parent = mainFrame
+closeButton.Text = "X"
+closeButton.Size = UDim2.new(0, 24, 0, 24)
+closeButton.Position = UDim2.new(1, -28, 0, 4)
+closeButton.BackgroundTransparency = 0.2
+closeButton.BackgroundColor3 = Color3.fromRGB(200, 80, 80)
+closeButton.TextColor3 = Color3.fromRGB(255,255,255)
+closeButton.Font = Enum.Font.GothamBold
+closeButton.TextSize = 18
+closeButton.ZIndex = 100
+
+local closeCorner = Instance.new("UICorner")
+closeCorner.CornerRadius = UDim.new(0, 7)
+closeCorner.Parent = closeButton
+
+closeButton.MouseButton1Click:Connect(function()
+    mainFrame.Visible = false
+end)
+
+closeButton.MouseEnter:Connect(function()
+    closeButton.BackgroundColor3 = Color3.fromRGB(220, 100, 100)
+end)
+closeButton.MouseLeave:Connect(function()
+    closeButton.BackgroundColor3 = Color3.fromRGB(200, 80, 80)
+end)
+
+-- Заголовок
+local title = Instance.new("TextLabel")
+title.Name = "Title"
+title.Parent = mainFrame
+title.Text = "HazkBring"
+title.Size = UDim2.new(1, -16, 0, 22)
+title.Position = UDim2.new(0, 8, 0, 7)
+title.BackgroundTransparency = 1
+title.TextColor3 = Color3.fromRGB(230, 230, 230)
+title.Font = Enum.Font.GothamBold
+title.TextSize = 18
+title.TextXAlignment = Enum.TextXAlignment.Left
+
+-- Заглушка "Hazkscript" вместо поля ввода
+local placeholderLabel = Instance.new("TextLabel")
+placeholderLabel.Name = "PlaceholderLabel"
+placeholderLabel.Parent = mainFrame
+placeholderLabel.Text = "Hazkscript"
+placeholderLabel.Size = UDim2.new(1, -16, 0, 26)
+placeholderLabel.Position = UDim2.new(0, 8, 0, 34)
+placeholderLabel.BackgroundTransparency = 0.15
+placeholderLabel.BackgroundColor3 = Color3.fromRGB(210, 210, 220)
+placeholderLabel.TextColor3 = Color3.fromRGB(120, 120, 120)
+placeholderLabel.Font = Enum.Font.Gotham
+placeholderLabel.TextSize = 15
+placeholderLabel.TextXAlignment = Enum.TextXAlignment.Left
+
+local placeholderCorner = Instance.new("UICorner")
+placeholderCorner.CornerRadius = UDim.new(0, 7)
+placeholderCorner.Parent = placeholderLabel
+
+-- Скрытый TextBox для ввода
+local inputBox = Instance.new("TextBox")
+inputBox.Name = "InputBox"
+inputBox.Parent = mainFrame
+inputBox.PlaceholderText = "t.me/HazkScript"
+inputBox.Size = UDim2.new(1, -16, 0, 26)
+inputBox.Position = UDim2.new(0, 8, 0, 34)
+inputBox.BackgroundTransparency = 0
+inputBox.BackgroundColor3 = Color3.fromRGB(210, 210, 220)
+inputBox.TextColor3 = Color3.fromRGB(40, 40, 40)
+inputBox.Font = Enum.Font.Gotham
+inputBox.TextSize = 15
+inputBox.ClearTextOnFocus = false
+inputBox.TextWrapped = true
+inputBox.TextTruncate = Enum.TextTruncate.AtEnd
+inputBox.TextXAlignment = Enum.TextXAlignment.Left
+inputBox.Visible = false
+inputBox.Text = "" -- Гарантируем пустой текст
+
+local inputCorner = Instance.new("UICorner")
+inputCorner.CornerRadius = UDim.new(0, 7)
+inputCorner.Parent = inputBox
+
+-- Кнопка "Setting" (слева от Bring)
+local settingButton = Instance.new("TextButton")
+settingButton.Name = "SettingButton"
+settingButton.Parent = mainFrame
+settingButton.Text = "Setting"
+settingButton.Size = UDim2.new(0, 90, 0, 26)
+settingButton.Position = UDim2.new(0, 8, 1, -34)
+settingButton.BackgroundTransparency = 0.12
+settingButton.BackgroundColor3 = Color3.fromRGB(80, 120, 180)
+settingButton.TextColor3 = Color3.fromRGB(255, 255, 255)
+settingButton.Font = Enum.Font.GothamBold
+settingButton.TextSize = 15
+settingButton.AutoButtonColor = true
+
+local settingButtonCorner = Instance.new("UICorner")
+settingButtonCorner.CornerRadius = UDim.new(0, 7)
+settingButtonCorner.Parent = settingButton
+
+settingButton.MouseEnter:Connect(function()
+    settingButton.BackgroundColor3 = Color3.fromRGB(100, 150, 210)
+end)
+settingButton.MouseLeave:Connect(function()
+    settingButton.BackgroundColor3 = Color3.fromRGB(80, 120, 180)
+end)
+
+-- Кнопка "Bring" (правее Setting)
+local sendButton = Instance.new("TextButton")
+sendButton.Name = "SendButton"
+sendButton.Parent = mainFrame
+sendButton.Text = "Bring"
+sendButton.Size = UDim2.new(0, 100, 0, 26)
+sendButton.Position = UDim2.new(0, 106, 1, -34)
+sendButton.BackgroundTransparency = 0.12
+sendButton.BackgroundColor3 = Color3.fromRGB(80, 140, 100)
+sendButton.TextColor3 = Color3.fromRGB(255, 255, 255)
+sendButton.Font = Enum.Font.GothamBold
+sendButton.TextSize = 15
+sendButton.AutoButtonColor = true
+
+local buttonCorner = Instance.new("UICorner")
+buttonCorner.CornerRadius = UDim.new(0, 7)
+buttonCorner.Parent = sendButton
+
+sendButton.MouseEnter:Connect(function()
+    sendButton.BackgroundColor3 = Color3.fromRGB(100, 170, 120)
+end)
+sendButton.MouseLeave:Connect(function()
+    sendButton.BackgroundColor3 = Color3.fromRGB(80, 140, 100)
+end)
+
+-- Ограничение длины текста
+local maxLength = 60
+inputBox:GetPropertyChangedSignal("Text"):Connect(function()
+    if #inputBox.Text > maxLength then
+        inputBox.Text = string.sub(inputBox.Text, 1, maxLength)
+    end
+end)
+
+-- Появление поля ввода при клике по PlaceholderLabel
+local inputActivated = false
+placeholderLabel.InputBegan:Connect(function(input)
+    if not inputActivated and input.UserInputType == Enum.UserInputType.MouseButton1 then
+        placeholderLabel.Visible = false
+        inputBox.Visible = true
+        inputBox.Text = "" -- Не пишем "TextBox", только пусто
+        inputBox:CaptureFocus()
+        inputActivated = true
+    end
+end)
+
+-- ====== Уведомление справа снизу ======
+local currentNotifFrame = nil
+local currentNotifId = 0
+
+local function showNotification(text, success)
+    -- success: true = зеленый, false = красный
+
+    -- Если уже есть уведомление, сразу уничтожаем его
+    if currentNotifFrame then
+        currentNotifFrame:Destroy()
+        currentNotifFrame = nil
+    end
+
+    currentNotifId = currentNotifId + 1
+    local thisNotifId = currentNotifId
+
+    local notif = Instance.new("Frame")
+    notif.Name = "NotifFrame"
+    notif.Parent = screenGui
+    notif.Size = UDim2.new(0, 260, 0, 38)
+    notif.Position = UDim2.new(1, -270, 1, -60)
+    notif.BackgroundTransparency = 0.08
+    notif.BackgroundColor3 = success and Color3.fromRGB(80, 170, 100) or Color3.fromRGB(200, 80, 80)
+    notif.BorderSizePixel = 0
+    notif.ZIndex = 10
+
+    currentNotifFrame = notif
+
+    local notifCorner = Instance.new("UICorner")
+    notifCorner.CornerRadius = UDim.new(0, 10)
+    notifCorner.Parent = notif
+
+    local notifLabel = Instance.new("TextLabel")
+    notifLabel.Parent = notif
+    notifLabel.Text = text
+    notifLabel.Size = UDim2.new(1, -16, 1, -10)
+    notifLabel.Position = UDim2.new(0, 8, 0, 5)
+    notifLabel.BackgroundTransparency = 1
+    notifLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
+    notifLabel.Font = Enum.Font.GothamBold
+    notifLabel.TextSize = 16
+    notifLabel.TextXAlignment = Enum.TextXAlignment.Left
+    notifLabel.ZIndex = 11
+
+    -- Плавное появление
+    notif.BackgroundTransparency = 1
+    notifLabel.TextTransparency = 1
+    local tweenService = game:GetService("TweenService")
+    local tweenInfo = TweenInfo.new(0.25, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+    local tween1 = tweenService:Create(notif, tweenInfo, {BackgroundTransparency = 0.08})
+    local tween2 = tweenService:Create(notifLabel, tweenInfo, {TextTransparency = 0})
+    tween1:Play()
+    tween2:Play()
+
+    -- Через 2.5 сек исчезает (только если это актуальное уведомление)
+    task.spawn(function()
+        task.wait(2.5)
+        if currentNotifFrame == notif and currentNotifId == thisNotifId then
+            local tween3 = tweenService:Create(notif, tweenInfo, {BackgroundTransparency = 1})
+            local tween4 = tweenService:Create(notifLabel, tweenInfo, {TextTransparency = 1})
+            tween3:Play()
+            tween4:Play()
+            tween3.Completed:Wait()
+            notif:Destroy()
+            if currentNotifFrame == notif then
+                currentNotifFrame = nil
+            end
+        end
+    end)
+end
+
+-- Рекурсивный поиск всех объектов по имени и типу
+local function findAllObjectsRecursive(parent, objectName)
+    local found = {}
+    for _, obj in parent:GetChildren() do
+        if obj.Name == objectName and (obj:IsA("Part") or obj:IsA("Model") or obj:IsA("MeshPart")) then
+            table.insert(found, obj)
+        end
+        local subfound = findAllObjectsRecursive(obj, objectName)
+        for _, subobj in subfound do
+            table.insert(found, subobj)
+        end
+    end
+    return found
+end
+
+-- Окно настроек (шире и с фоном под кнопками)
+local settingFrame = Instance.new("Frame")
+settingFrame.Name = "SettingFrame"
+settingFrame.Parent = screenGui
+settingFrame.Size = UDim2.new(0, 260, 0, 230) -- увеличено для новых разделов
+settingFrame.Position = UDim2.new(0.5, -130, 0.18, 110)
+settingFrame.BackgroundTransparency = 0.08
+settingFrame.BackgroundColor3 = Color3.fromRGB(44, 49, 60)
+settingFrame.BorderSizePixel = 0
+settingFrame.Visible = false
+settingFrame.ZIndex = 20
+
+local settingCorner = Instance.new("UICorner")
+settingCorner.CornerRadius = UDim.new(0, 10)
+settingCorner.Parent = settingFrame
+
+-- Кнопка закрытия "X" для settingFrame
+local settingCloseButton = Instance.new("TextButton")
+settingCloseButton.Name = "SettingCloseButton"
+settingCloseButton.Parent = settingFrame
+settingCloseButton.Text = "X"
+settingCloseButton.Size = UDim2.new(0, 24, 0, 24)
+settingCloseButton.Position = UDim2.new(1, -28, 0, 4)
+settingCloseButton.BackgroundTransparency = 0.2
+settingCloseButton.BackgroundColor3 = Color3.fromRGB(200, 80, 80)
+settingCloseButton.TextColor3 = Color3.fromRGB(255,255,255)
+settingCloseButton.Font = Enum.Font.GothamBold
+settingCloseButton.TextSize = 18
+settingCloseButton.ZIndex = 100
+
+local settingCloseCorner = Instance.new("UICorner")
+settingCloseCorner.CornerRadius = UDim.new(0, 7)
+settingCloseCorner.Parent = settingCloseButton
+
+settingCloseButton.MouseButton1Click:Connect(function()
+    settingFrame.Visible = false
+end)
+
+settingCloseButton.MouseEnter:Connect(function()
+    settingCloseButton.BackgroundColor3 = Color3.fromRGB(220, 100, 100)
+end)
+settingCloseButton.MouseLeave:Connect(function()
+    settingCloseButton.BackgroundColor3 = Color3.fromRGB(200, 80, 80)
+end)
+
+local settingTitle = Instance.new("TextLabel")
+settingTitle.Parent = settingFrame
+settingTitle.Text = "Settings"
+settingTitle.Size = UDim2.new(1, 0, 0, 22)
+settingTitle.Position = UDim2.new(0, 0, 0, 7)
+settingTitle.BackgroundTransparency = 1
+settingTitle.TextColor3 = Color3.fromRGB(230, 230, 230)
+settingTitle.Font = Enum.Font.GothamBold
+settingTitle.TextSize = 16
+settingTitle.TextXAlignment = Enum.TextXAlignment.Center
+settingTitle.ZIndex = 21
+
+-- Первый раздел: Управление Anchored
+local anchorLabel = Instance.new("TextLabel")
+anchorLabel.Parent = settingFrame
+anchorLabel.Text = "Anchored Mode:"
+anchorLabel.Size = UDim2.new(1, -16, 0, 18)
+anchorLabel.Position = UDim2.new(0, 8, 0, 32)
+anchorLabel.BackgroundTransparency = 1
+anchorLabel.TextColor3 = Color3.fromRGB(180, 180, 180)
+anchorLabel.Font = Enum.Font.Gotham
+anchorLabel.TextSize = 14
+anchorLabel.TextXAlignment = Enum.TextXAlignment.Left
+anchorLabel.ZIndex = 21
+
+local anchorModes = {"AllAnchored", "AllUnanchored", "Default"}
+local anchorModeNames = {
+	AllAnchored = "AllAnchor",
+    AllUnanchored = "UnAnchor",
+    Default = "Default"
+}
+local anchorButtons = {}
+
+local function updateAnchorButtons()
+    for i, mode in anchorModes do
+        local btn = anchorButtons[mode]
+        if btn then
+            btn.BackgroundColor3 = (mode == anchorMode) and Color3.fromRGB(100, 170, 120) or Color3.fromRGB(80, 120, 180)
+        end
+    end
+end
+
+for i, mode in anchorModes do
+    local btn = Instance.new("TextButton")
+    btn.Name = mode.."Button"
+    btn.Parent = settingFrame
+    btn.Text = anchorModeNames[mode]
+    btn.Size = UDim2.new(0, 80, 0, 24)
+    btn.Position = UDim2.new(0, 10 + (i-1)*85, 0, 54)
+    btn.BackgroundTransparency = 0.12
+    btn.BackgroundColor3 = (mode == anchorMode) and Color3.fromRGB(100, 170, 120) or Color3.fromRGB(80, 120, 180)
+    btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    btn.Font = Enum.Font.GothamBold
+    btn.TextSize = 14
+    btn.AutoButtonColor = true
+    btn.ZIndex = 22
+
+    local btnCorner = Instance.new("UICorner")
+    btnCorner.CornerRadius = UDim.new(0, 7)
+    btnCorner.Parent = btn
+
+    anchorButtons[mode] = btn
+
+    btn.MouseButton1Click:Connect(function()
+        applyAnchorMode(mode)
+        updateAnchorButtons()
+        showNotification("Anchored mode: " .. anchorModeNames[mode], true)
+    end)
+end
+
+-- Второй раздел: Управление CanCollide
+local canCollideLabel = Instance.new("TextLabel")
+canCollideLabel.Parent = settingFrame
+canCollideLabel.Text = "CanCollide Mode:"
+canCollideLabel.Size = UDim2.new(1, -16, 0, 18)
+canCollideLabel.Position = UDim2.new(0, 8, 0, 84)
+canCollideLabel.BackgroundTransparency = 1
+canCollideLabel.TextColor3 = Color3.fromRGB(180, 180, 180)
+canCollideLabel.Font = Enum.Font.Gotham
+canCollideLabel.TextSize = 14
+canCollideLabel.TextXAlignment = Enum.TextXAlignment.Left
+canCollideLabel.ZIndex = 21
+
+local canCollideModes = {"AllCanCollide", "AllNoCollide", "Default"}
+local canCollideModeNames = {
+    AllCanCollide = "CanCollide",
+    AllNoCollide = "Can'tCollide",
+    Default = "Default"
+}
+local canCollideButtons = {}
+
+local function updateCanCollideButtons()
+    for i, mode in canCollideModes do
+        local btn = canCollideButtons[mode]
+        if btn then
+            btn.BackgroundColor3 = (mode == canCollideMode) and Color3.fromRGB(100, 170, 120) or Color3.fromRGB(80, 120, 180)
+        end
+    end
+end
+
+for i, mode in canCollideModes do
+    local btn = Instance.new("TextButton")
+    btn.Name = mode.."Button"
+    btn.Parent = settingFrame
+    btn.Text = canCollideModeNames[mode]
+    btn.Size = UDim2.new(0, 80, 0, 24)
+    btn.Position = UDim2.new(0, 10 + (i-1)*85, 0, 106)
+    btn.BackgroundTransparency = 0.12
+    btn.BackgroundColor3 = (mode == canCollideMode) and Color3.fromRGB(100, 170, 120) or Color3.fromRGB(80, 120, 180)
+    btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    btn.Font = Enum.Font.GothamBold
+    btn.TextSize = 14
+    btn.AutoButtonColor = true
+    btn.ZIndex = 22
+
+    local btnCorner = Instance.new("UICorner")
+    btnCorner.CornerRadius = UDim.new(0, 7)
+    btnCorner.Parent = btn
+
+    canCollideButtons[mode] = btn
+
+    btn.MouseButton1Click:Connect(function()
+        applyCanCollideMode(mode)
+        updateCanCollideButtons()
+        showNotification("CanCollide mode: " .. canCollideModeNames[mode], true)
+    end)
+end
+
+-- Раздел Bring Place (ниже)
+local bringPlaceLabel = Instance.new("TextLabel")
+bringPlaceLabel.Parent = settingFrame
+bringPlaceLabel.Text = "Bring Place:"
+bringPlaceLabel.Size = UDim2.new(1, -16, 0, 18)
+bringPlaceLabel.Position = UDim2.new(0, 8, 0, 140)
+bringPlaceLabel.BackgroundTransparency = 1
+bringPlaceLabel.TextColor3 = Color3.fromRGB(180, 180, 180)
+bringPlaceLabel.Font = Enum.Font.Gotham
+bringPlaceLabel.TextSize = 14
+bringPlaceLabel.TextXAlignment = Enum.TextXAlignment.Left
+bringPlaceLabel.ZIndex = 21
+
+-- Кнопки направлений (размещаем компактно на фоне)
+local directions = {"Left", "Right", "Up", "Down"}
+local directionOffsets = {
+    Left = Vector3.new(-6, 0, 0),
+    Right = Vector3.new(6, 0, 0),
+    Up = Vector3.new(0, 6, 0),
+    Down = Vector3.new(0, -6, 0)
+}
+local directionButtons = {}
+
+local function updateDirectionButtons()
+    for i, dir in directions do
+        local btn = directionButtons[dir]
+        if btn then
+            btn.BackgroundColor3 = (dir == bringDirection) and Color3.fromRGB(100, 170, 120) or Color3.fromRGB(80, 120, 180)
+        end
+    end
+end
+
+for i, dir in directions do
+    local btn = Instance.new("TextButton")
+    btn.Name = dir.."Button"
+    btn.Parent = settingFrame
+    btn.Text = dir
+    btn.Size = UDim2.new(0, 100, 0, 28)
+    -- Новое позиционирование: две строки по две кнопки, по центру
+    local row = math.floor((i-1)/2)
+    local col = (i-1)%2
+    btn.Position = UDim2.new(0, 20 + col*110, 0, 164 + row*34)
+    btn.BackgroundTransparency = 0.12
+    btn.BackgroundColor3 = (dir == bringDirection) and Color3.fromRGB(100, 170, 120) or Color3.fromRGB(80, 120, 180)
+    btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    btn.Font = Enum.Font.GothamBold
+    btn.TextSize = 15
+    btn.AutoButtonColor = true
+    btn.ZIndex = 22
+
+    local btnCorner = Instance.new("UICorner")
+    btnCorner.CornerRadius = UDim.new(0, 7)
+    btnCorner.Parent = btn
+
+    directionButtons[dir] = btn
+
+    btn.MouseButton1Click:Connect(function()
+        bringDirection = dir
+        LocalPlayer:SetAttribute("BringDirection", bringDirection) -- Сохраняем настройку
+        updateDirectionButtons()
+    end)
+end
+
+-- При открытии окна настроек обновлять цвета кнопок по сохранённому направлению и режиму Anchored/CanCollide
+settingButton.MouseButton1Click:Connect(function()
+    settingFrame.Visible = not settingFrame.Visible
+    bringDirection = LocalPlayer:GetAttribute("BringDirection") or bringDirection
+    updateDirectionButtons()
+    updateAnchorButtons()
+    updateCanCollideButtons()
+end)
+
+-- ====== Перетаскивание UI ======
+local UserInputService = game:GetService("UserInputService")
+
+local function makeDraggable(frame, dragArea)
+    local dragging = false
+    local dragStart, startPos
+
+    dragArea.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 then
+            dragging = true
+            dragStart = input.Position
+            startPos = frame.Position
+        end
+    end)
+
+    dragArea.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 then
+            dragging = false
+        end
+    end)
+
+    UserInputService.InputChanged:Connect(function(input)
+        if dragging and input.UserInputType == Enum.UserInputType.MouseMovement then
+            local delta = input.Position - dragStart
+            frame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+        end
+    end)
+end
+
+makeDraggable(mainFrame, title)
+makeDraggable(settingFrame, settingTitle)
+
+-- BYPASS: рекурсивно собрать все Part/MeshPart объекты
+local function collectPartsRecursive(obj, parts)
+    if obj:IsA("Part") or obj:IsA("MeshPart") then
+        table.insert(parts, obj)
+    end
+    for _, child in obj:GetChildren() do
+        collectPartsRecursive(child, parts)
+    end
+end
+
+-- BYPASS: удалить все Constraints, TouchInterest, скрипты-античит
+local function bypassDescendants(obj)
+    for _, child in obj:GetChildren() do
+        if child:IsA("Weld") or child:IsA("Motor6D") or child:IsA("RopeConstraint") or child:IsA("HingeConstraint") or child:IsA("BallSocketConstraint") or child:IsA("Constraint") then
+            child:Destroy()
+        elseif child:IsA("TouchTransmitter") or child.Name == "TouchInterest" then
+            child:Destroy()
+        elseif child:IsA("Script") or child:IsA("LocalScript") or child:IsA("ModuleScript") then
+            child:Destroy()
+        end
+        bypassDescendants(child)
+    end
+end
+
+-- Функция телепортации объектов с улучшенным BYPASS и CanCollide режимом
+local function teleportObjects(objects)
+    local character = LocalPlayer.Character or LocalPlayer.CharacterAdded:Wait()
+    local root = character:FindFirstChild("HumanoidRootPart")
+    if not root then 
+        showNotification("Failed: HumanoidRootPart not found!", false)
+        return 
+    end
+    local baseOffset = directionOffsets[bringDirection] or Vector3.new(6, 0, 0)
+    local offsetStep = Vector3.new(3, 0, 0)
+    if bringDirection == "Left" or bringDirection == "Right" then
+        offsetStep = Vector3.new(3, 0, 0)
+    elseif bringDirection == "Up" or bringDirection == "Down" then
+        offsetStep = Vector3.new(0, 3, 0)
+    end
+
+    for i, obj in objects do
+        local offset = baseOffset + offsetStep * (i-1)
+        -- Собираем все части для BYPASS
+        local parts = {}
+        if obj:IsA("Model") then
+            collectPartsRecursive(obj, parts)
+        elseif obj:IsA("Part") or obj:IsA("MeshPart") then
+            table.insert(parts, obj)
+        end
+
+        -- BYPASS: снимаем ограничения и удаляем античит
+        for _, part in parts do
+            part.Anchored = false
+            -- Применяем CanCollide режим
+            if canCollideMode == "AllCanCollide" then
+                part.CanCollide = true
+            elseif canCollideMode == "AllNoCollide" then
+                part.CanCollide = false
+            elseif canCollideMode == "Default" then
+                if initialCanCollideStates[part] ~= nil then
+                    part.CanCollide = initialCanCollideStates[part]
+                end
+            end
+            part.Locked = false
+            bypassDescendants(part)
+        end
+        bypassDescendants(obj)
+
+        -- Телепортируем
+        obj:PivotTo(root.CFrame + offset)
+        -- Не возвращаем ограничения (оставляем BYPASS)
+    end
+    -- Сохраняем список последних телепортированных объектов
+    lastBroughtObjects = {}
+    for i, obj in objects do
+        table.insert(lastBroughtObjects, obj)
+    end
+    showNotification("Success bring (" .. tostring(#objects) .. ") object", true)
+end
+
+-- Обработка нажатия кнопки Bring
+sendButton.MouseButton1Click:Connect(function()
+    local text = inputBox.Visible and inputBox.Text or ""
+    print("Отправлено: " .. text)
+    if text == "" then return end
+
+    local foundObjects = findAllObjectsRecursive(Workspace, text)
+    if #foundObjects == 0 then
+        showNotification("Failed bring (" .. text .. ")", false)
+        return
+    end
+
+    -- Если найдено хотя бы один объект, телепортируем все сразу
+    teleportObjects(foundObjects)
+end)
+
+-- При запуске скрипта применяем сохранённое направление к UI
+updateDirectionButtons()
+updateAnchorButtons()
+updateCanCollideButtons()
